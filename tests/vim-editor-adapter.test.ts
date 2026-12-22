@@ -12,8 +12,10 @@ import { VimOperatorEngine } from "../lib/vim-operator-engine.ts";
 import { VimVisualEngine } from "../lib/vim-visual-engine.ts";
 
 function resolveFakeCursors(rows: string[], hardware = false): string[] {
-  const host = TuiMainScreen.prototype as unknown as { resolveFakeCursors(rows: string[]): string[] };
-  return host.resolveFakeCursors.call({ showHardwareCursor: hardware }, rows);
+  // Pi 1.11.0 moved resolveFakeCursors to TuiBase, where it delegates to this.resolveFakeCursor;
+  // inherit through TuiMainScreen.prototype so both host layouts resolve.
+  const host = Object.assign(Object.create(TuiMainScreen.prototype), { showHardwareCursor: hardware }) as unknown as { resolveFakeCursors(rows: string[]): string[] };
+  return host.resolveFakeCursors(rows);
 }
 
 function editor(): Editor {
@@ -277,12 +279,12 @@ test("resolveVimRuntime resolves local bundle cli entrypoint when provided", () 
 });
 
 test("audited Pi editor releases are one frozen exact allowlist that includes the installed TUI", () => {
-  assert.deepEqual([...AUDITED_PI_EDITOR_VERSIONS], ["0.99.1", "0.99.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.5.1", "1.5.2", "1.6.0", "1.6.1", "1.7.0", "1.8.0"]);
+  assert.deepEqual([...AUDITED_PI_EDITOR_VERSIONS], ["0.99.1", "0.99.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.5.1", "1.5.2", "1.6.0", "1.6.1", "1.7.0", "1.8.0", "1.11.0"]);
   assert.equal(bundledAgent.VERSION, INSTALLED_PI, "bundled and local metadata must describe the same actual installed release");
   assert.ok(Object.isFrozen(AUDITED_PI_EDITOR_VERSIONS));
   assert.throws(() => (AUDITED_PI_EDITOR_VERSIONS as unknown as string[]).push("0.99.3"), TypeError);
   assert.ok(isAuditedPiEditorVersion(INSTALLED_PI), `installed pi-tui ${INSTALLED_PI} must be audited`);
-  for (const unknown of ["0.99.3", "0.99.10", "0.99", "v0.99.2", " 0.99.2", "0.99.2-rc.1", ">=0.99.2", "1.0.1", ">=1.0.0", "v1.0.0", " 1.0.0", "1.0.0-rc.1", "1.2.1", "1.2.0-rc.1", "v1.2.0", ">=1.2.0", "1.4.1", "1.6.2", "1.6.0-rc.1", "1.8.1", "1.8.0-rc.1", "1.5.3", "1.5.2-rc.1", "1.4.0-rc.1", undefined, 99.2]) {
+  for (const unknown of ["0.99.3", "0.99.10", "0.99", "v0.99.2", " 0.99.2", "0.99.2-rc.1", ">=0.99.2", "1.0.1", ">=1.0.0", "v1.0.0", " 1.0.0", "1.0.0-rc.1", "1.2.1", "1.2.0-rc.1", "v1.2.0", ">=1.2.0", "1.4.1", "1.6.2", "1.6.0-rc.1", "1.8.1", "1.8.0-rc.1", "1.9.0", "1.10.0", "1.11.1", "1.5.3", "1.5.2-rc.1", "1.4.0-rc.1", undefined, 99.2]) {
     assert.equal(isAuditedPiEditorVersion(unknown), false, String(unknown));
   }
 });
@@ -783,8 +785,9 @@ test("split paste marker paints its visible cells across scroll without selectin
   adapter.move({ line: 0, col: pasteEnd });
   const rows = adapter.renderSelection(8, { line: 0, col: 35 }, { line: 0, col: pasteEnd });
   assert.ok((e as unknown as { scrollOffset: number }).scrollOffset > 0);
-  const internal = e as unknown as { scrollOffset: number; layoutText(width: number): Array<{ text: string; hasCursor: boolean; cursorPos?: number }> };
-  const layout = internal.layoutText(7);
+  const internal = e as unknown as { scrollOffset: number; layoutText?(width: number): Array<{ text: string; hasCursor: boolean; cursorPos?: number }>; getVisualLayout?(width: number): { rows: unknown[] }; layoutRows?(layout: { rows: unknown[] }, start: number, end: number, cursorRow: number): Array<{ text: string; hasCursor: boolean; cursorPos?: number }>; findCurrentVisualLine?(layout: { rows: unknown[] }): number };
+  const layout = internal.layoutText ? internal.layoutText(7)
+    : internal.layoutRows!(internal.getVisualLayout!(7), 0, internal.getVisualLayout!(7).rows.length, internal.findCurrentVisualLine!(internal.getVisualLayout!(7)));
   let start = layout.slice(0, internal.scrollOffset).reduce((n, chunk) => n + chunk.text.length, 0);
   const painted = rows.slice(1, -1).map((row, index) => {
     const chunk = layout[internal.scrollOffset + index]!;

@@ -9,8 +9,9 @@ import { CARD_STYLE, cardStyle, setCardStyle } from "../lib/shell-card.ts";
 import { withPromptHint } from "../lib/shell-prompt.ts";
 
 function resolveFakeCursors(rows: string[], hardware = false): string[] {
-	const host = TuiMainScreen.prototype as unknown as { resolveFakeCursors(rows: string[]): string[] };
-	return host.resolveFakeCursors.call({ showHardwareCursor: hardware }, rows);
+	// Pi 1.11.0: resolveFakeCursors lives on TuiBase and delegates to this.resolveFakeCursor; inherit the chain.
+	const host = Object.assign(Object.create(TuiMainScreen.prototype), { showHardwareCursor: hardware }) as unknown as { resolveFakeCursors(rows: string[]): string[] };
+	return host.resolveFakeCursors(rows);
 }
 
 // Native selection engine tests: drive a real CustomEditor through the

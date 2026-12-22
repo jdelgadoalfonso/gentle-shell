@@ -2217,8 +2217,8 @@ function reverseColumns(row: string): number[] {
 	let inverse = false;
 	let column = 0;
 	const selected: number[] = [];
-	const host = TuiMainScreen.prototype as unknown as { resolveFakeCursors(rows: string[]): string[] };
-	row = host.resolveFakeCursors.call({ showHardwareCursor: false }, [row])[0]!;
+	const host = Object.assign(Object.create(TuiMainScreen.prototype), { showHardwareCursor: false }) as unknown as { resolveFakeCursors(rows: string[]): string[] };
+	row = host.resolveFakeCursors([row])[0]!;
 	const tokens = row.match(/\x1b\[[0-9;]*m|\x1b_pi:c\x07|[^\x1b]/g) ?? [];
 	assert.equal(tokens.join(""), row);
 	for (const token of tokens) {
@@ -2326,8 +2326,9 @@ test("framed scrolled paste marker paints exactly its split visible cells", () =
 		adapter.move({ line: 0, col: pasteEnd });
 		editor.focused = true;
 		const rows = editor.render(10);
-		const internal = editor as unknown as { scrollOffset: number; layoutText(width: number): Array<{ text: string; hasCursor: boolean; cursorPos?: number }> };
-		const layout = internal.layoutText(7);
+		const internal = editor as unknown as { scrollOffset: number; layoutText?(width: number): Array<{ text: string; hasCursor: boolean; cursorPos?: number }>; getVisualLayout?(width: number): { rows: unknown[] }; layoutRows?(layout: { rows: unknown[] }, start: number, end: number, cursorRow: number): Array<{ text: string; hasCursor: boolean; cursorPos?: number }>; findCurrentVisualLine?(layout: { rows: unknown[] }): number };
+		const layout = internal.layoutText ? internal.layoutText(7)
+			: internal.layoutRows!(internal.getVisualLayout!(7), 0, internal.getVisualLayout!(7).rows.length, internal.findCurrentVisualLine!(internal.getVisualLayout!(7)));
 		let offset = layout.slice(0, internal.scrollOffset).reduce((n, chunk) => n + chunk.text.length, 0);
 		assert.ok(internal.scrollOffset > 0);
 		const selected = rows.slice(1, -1).map((row, index) => {

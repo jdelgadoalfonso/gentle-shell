@@ -43,6 +43,11 @@ import { createRequire } from "node:module";
 // 1.8.0 keeps undo-stack.js, editor-component.js, utils.js, tui.js and custom-editor.js byte-identical to 1.7.0; editor.js only drops
 // its hard-coded shift+backspace/shift+delete checks (keybindings.js now lists them in the deleteCharBackward/deleteCharForward
 // defaults, same handlers), keys.js drops C1 control codepoints from Kitty printable decoding, and autocomplete.js passes "--" to fd.
+// 1.11.0 removes editor.js layoutText(width); render geometry now comes from the cached getVisualLayout(width) rows mapped through
+// layoutRows(layout, start, end, cursorRow) with findCurrentVisualLine for the cursor row, yielding the same
+// { text, hasCursor, cursorPos } chunks the legacy layoutText returned. The adapter accepts either layout API. Undo snapshots are
+// now capped at 1000 (oldest dropped); state, paste registry, history, cursor markers and autocomplete contracts remain unchanged.
+// Adapter replace() also clears the host's completion-only removedTrigger, like setTextInternal. Pi 1.9.0/1.10.0 remain unaudited.
 // Never silently adapt another build: undo also owns the paste registry.
 interface Position { line: number; col: number }
 interface State { lines: string[]; cursorLine: number; cursorCol: number }
@@ -51,6 +56,7 @@ interface Stack { stack: Snapshot[]; length: number; push(snapshot: Snapshot): v
 interface InsertSession { prefix: Snapshot[]; before: Snapshot; text: string; anchor: number }
 const insertSessions = new WeakMap<object, InsertSession>();
 interface LayoutLine { text: string; hasCursor: boolean; cursorPos?: number }
+interface VisualLayout { rows: Array<{ text: string; startCol: number }> }
 interface PrivateEditor {
   state: State;
   getText(): string;
@@ -70,7 +76,11 @@ interface PrivateEditor {
   scrollOffset: number;
   renderedVisibleLineCount: number;
   paddingX: number;
-  layoutText(width: number): LayoutLine[];
+  layoutText?(width: number): LayoutLine[];
+  getVisualLayout?(width: number): VisualLayout;
+  layoutRows?(layout: VisualLayout, start: number, end: number, cursorRow: number): LayoutLine[];
+  findCurrentVisualLine?(layout: VisualLayout): number;
+  removedTrigger?: unknown;
   render(width: number): string[];
   lastWidth: number;
   pushUndoSnapshot(): void;
@@ -83,7 +93,7 @@ interface PrivateEditor {
 
 // The single audited-release source for the adapter and Gentle Shell's runtime
 // identity gates. Add a release only after re-auditing the files named above.
-export const AUDITED_PI_EDITOR_VERSIONS = Object.freeze(["0.99.1", "0.99.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.5.1", "1.5.2", "1.6.0", "1.6.1", "1.7.0", "1.8.0"] as const);
+export const AUDITED_PI_EDITOR_VERSIONS = Object.freeze(["0.99.1", "0.99.2", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.5.1", "1.5.2", "1.6.0", "1.6.1", "1.7.0", "1.8.0", "1.11.0"] as const);
 export type AuditedPiEditorVersion = (typeof AUDITED_PI_EDITOR_VERSIONS)[number];
 
 export function isAuditedPiEditorVersion(version: unknown): version is AuditedPiEditorVersion {
@@ -239,7 +249,7 @@ export function createVimEditorAdapter(value: unknown, version: string, editorCl
       !editor.history.every((line) => typeof line === "string") ||
       typeof editor.pushUndoSnapshot !== "function" || typeof editor.undo !== "function" || typeof editor.setCursorCol !== "function" ||
       typeof editor.cancelAutocomplete !== "function" || typeof editor.exitHistoryBrowsing !== "function" ||
-      typeof editor.layoutText !== "function" || typeof editor.render !== "function" ||
+      !(typeof editor.layoutText === "function" || (typeof editor.getVisualLayout === "function" && typeof editor.layoutRows === "function" && typeof editor.findCurrentVisualLine === "function")) || typeof editor.render !== "function" ||
       !Number.isInteger(editor.paddingX) || editor.paddingX < 0) {
     throw new Error("Unsupported Pi editor layout/version");
   }
@@ -357,6 +367,8 @@ export function createVimEditorAdapter(value: unknown, version: string, editorCl
       editor.state.lines = lines;
       editor.state.cursorLine = prefix.length - 1;
       editor.setCursorCol(prefix.at(-1)!.length);
+      // Provider-replaced text is not completion output: forget a remembered removed trigger (cf. setTextInternal).
+      if ("removedTrigger" in editor) editor.removedTrigger = undefined;
       editor.lastAction = null;
       editor.scrollOffset = 0;
       editor.onChange?.(next);
@@ -379,7 +391,15 @@ export function createVimEditorAdapter(value: unknown, version: string, editorCl
       const padding = Math.min(editor.paddingX, maxPadding);
       const layoutWidth = Math.max(1, width - padding * 2 - (padding ? 0 : 1));
       if (editor.lastWidth !== layoutWidth || !Number.isInteger(editor.scrollOffset) || editor.scrollOffset < 0) return rows;
-      const layout = editor.layoutText(layoutWidth);
+      let layout: LayoutLine[];
+      if (typeof editor.layoutText === "function") {
+        layout = editor.layoutText(layoutWidth);
+      } else {
+        // Pi 1.11.0: the same chunks via the cached visual layout and the host row mapper.
+        const visual = editor.getVisualLayout!(layoutWidth);
+        if (!visual || !Array.isArray(visual.rows)) return rows;
+        layout = editor.layoutRows!(visual, 0, visual.rows.length, editor.findCurrentVisualLine!(visual));
+      }
       if (!Number.isInteger(editor.renderedVisibleLineCount) || editor.renderedVisibleLineCount < 1 ||
           editor.renderedVisibleLineCount + 2 > rows.length) return rows;
       const visible = layout.slice(editor.scrollOffset, editor.scrollOffset + editor.renderedVisibleLineCount);
